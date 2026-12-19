@@ -7,27 +7,82 @@ const sql = (...a) => {
 };
 const SECRET = process.env.APP_SECRET;
 
-// ---------- 게임 설정 (가격·생산량은 서버가 기준) ----------
+// ---------- 게임 설정 (가격·생산량·연구 효과는 서버가 기준) ----------
 const GENS = [
-  { name: '계산기', base: 15, rate: 0.2 },
-  { name: '주판', base: 120, rate: 1.5 },
-  { name: '분수 피자집', base: 1300, rate: 10 },
-  { name: '도형 공방', base: 14000, rate: 60 },
-  { name: '그래프 탑', base: 160000, rate: 340 },
-  { name: '비율 연구소', base: 1800000, rate: 2000 },
+  { name: '계산기', base: 15, rate: 0.2, unit: null },
+  { name: '주판', base: 120, rate: 1.5, unit: null },
+  { name: '분수 피자집', base: 1300, rate: 10, unit: 'frac' },
+  { name: '소수 저울', base: 14000, rate: 60, unit: 'dec' },
+  { name: '도형 공방', base: 160000, rate: 340, unit: 'prism' },
+  { name: '비율 연구소', base: 1.8e6, rate: 2000, unit: 'ratio' },
+  { name: '부피 창고', base: 2e7, rate: 12000, unit: 'cuboid' },
+  { name: '비례 공장', base: 2.5e8, rate: 70000, unit: 'prop' },
+  { name: '나눔 시장', base: 3e9, rate: 4e5, unit: 'split' },
+  { name: '원 놀이공원', base: 4e10, rate: 2.5e6, unit: 'circle' },
+  { name: '원기둥 타워', base: 6e11, rate: 1.5e7, unit: 'cyl' },
+  { name: '수학 도시', base: 1e13, rate: 1e8, unit: null },
 ];
 const costOf = (i, owned) => Math.floor(GENS[i].base * Math.pow(1.15, owned));
-const rateOf = s => s.gens.reduce((a, n, i) => a + n * GENS[i].rate, 0);
-const newState = () => ({ coins: 0, gens: GENS.map(() => 0), t: Date.now(), boostUntil: 0, streak: 0, lastPid: '' });
-function tick(s, now = Date.now()) {            // 접속 안 한 시간도 최대 8시간까지 계산
-  const from = Math.max(s.t, now - 8 * 3600e3);
+const MILESTONES = [10, 25, 50, 100, 200];   // 일꾼이 이만큼 모이면 그 일꾼 생산 ×2 (자동)
+
+// 연구(업그레이드): 코인 + 조건(일꾼 수 / 단원 정답 수)
+const UPS = [];
+GENS.forEach((g, i) => {
+  UPS.push({ id: `g${i}a`, name: `${g.name} 연구 I`, desc: `${g.name} 생산 ×2`, cost: g.base * 40, req: { own: [i, 5] }, gen: i });
+  UPS.push({ id: `g${i}b`, name: `${g.name} 연구 II`, desc: `${g.name} 생산 ×3`, cost: g.base * 2000, req: { own: [i, 25], ok: g.unit ? [g.unit, 15] : ['all', 40] }, after: `g${i}a`, gen: i });
+});
+UPS.push(
+  { id: 'rew1', name: '정답 보상 강화 I', desc: '문제 정답 보상 ×1.5', cost: 5e3, req: { ok: ['all', 10] } },
+  { id: 'rew2', name: '정답 보상 강화 II', desc: '문제 정답 보상 ×2', cost: 5e6, req: { ok: ['all', 50] }, after: 'rew1' },
+  { id: 'rew3', name: '정답 보상 강화 III', desc: '문제 정답 보상 ×3', cost: 5e9, req: { ok: ['all', 200] }, after: 'rew2' },
+  { id: 'bt1', name: '부스트 연장 I', desc: '정답 부스트 시간 +30초', cost: 2e4, req: { ok: ['all', 15] } },
+  { id: 'bt2', name: '부스트 연장 II', desc: '정답 부스트 시간 +30초', cost: 2e7, req: { ok: ['all', 60] }, after: 'bt1' },
+  { id: 'bt3', name: '부스트 연장 III', desc: '정답 부스트 시간 +60초', cost: 2e10, req: { ok: ['all', 150] }, after: 'bt2' },
+  { id: 'bm', name: '부스트 증폭', desc: '부스트가 2배에서 3배로', cost: 1e6, req: { ok: ['all', 30] } },
+  { id: 'all1', name: '연구소 확장 I', desc: '모든 생산 ×1.25', cost: 5e4, req: { ok: ['all', 20] } },
+  { id: 'all2', name: '연구소 확장 II', desc: '모든 생산 ×1.25', cost: 5e7, req: { ok: ['all', 80] }, after: 'all1' },
+  { id: 'all3', name: '연구소 확장 III', desc: '모든 생산 ×1.25', cost: 5e10, req: { ok: ['all', 250] }, after: 'all2' },
+  { id: 'off1', name: '야간 근무 I', desc: '접속하지 않아도 최대 12시간 생산', cost: 1e5, req: { ok: ['all', 20] } },
+  { id: 'off2', name: '야간 근무 II', desc: '접속하지 않아도 최대 24시간 생산', cost: 1e8, req: { ok: ['all', 100] }, after: 'off1' },
+  { id: 'str1', name: '연속 정답 달인', desc: '연속 정답 보너스 상한 10 → 20', cost: 1e5, req: { ok: ['all', 40] } },
+);
+const has = (s, id) => s.ups.includes(id);
+const okCount = (s, u) => (u === 'all' ? Object.values(s.ok).reduce((a, b) => a + b, 0) : s.ok[u] || 0);
+function canBuy(s, u) {
+  if (has(s, u.id)) return '이미 산 연구예요.';
+  if (u.after && !has(s, u.after)) return '앞 단계 연구가 먼저 필요해요.';
+  const r = u.req || {};
+  if (r.own && s.gens[r.own[0]] < r.own[1]) return '일꾼이 더 필요해요.';
+  if (r.ok && okCount(s, r.ok[0]) < r.ok[1]) return '문제를 더 맞혀야 해요.';
+  return null;
+}
+const bmul = s => (has(s, 'bm') ? 3 : 2);
+const boostSec = s => 60 + (has(s, 'bt1') ? 30 : 0) + (has(s, 'bt2') ? 30 : 0) + (has(s, 'bt3') ? 60 : 0);
+const rewMult = s => (has(s, 'rew1') ? 1.5 : 1) * (has(s, 'rew2') ? 2 : 1) * (has(s, 'rew3') ? 3 : 1);
+function rateOf(s) {
+  let gm = 1 + 0.1 * s.medals;
+  ['all1', 'all2', 'all3'].forEach(id => { if (has(s, id)) gm *= 1.25; });
+  return gm * GENS.reduce((a, g, i) => {
+    const n = s.gens[i]; if (!n) return a;
+    let m = Math.pow(2, MILESTONES.filter(x => n >= x).length);
+    if (has(s, `g${i}a`)) m *= 2;
+    if (has(s, `g${i}b`)) m *= 3;
+    return a + n * g.rate * m;
+  }, 0);
+}
+const newState = () => ({ coins: 0, gens: GENS.map(() => 0), ups: [], ok: {}, life: 0, medals: 0, runs: 0, t: Date.now(), boostUntil: 0, streak: 0, lastPid: '' });
+const norm = o => { const s = { ...newState(), ...o }; while (s.gens.length < GENS.length) s.gens.push(0); return s; };
+function tick(s, now = Date.now()) {
+  const capH = has(s, 'off2') ? 24 : has(s, 'off1') ? 12 : 8;
+  const from = Math.max(s.t, now - capH * 3600e3);
   const sec = Math.max(0, (now - from) / 1000);
   const boosted = Math.max(0, Math.min(now, s.boostUntil) - from) / 1000;
-  s.coins += rateOf(s) * (sec + boosted);
-  s.t = now;
+  const e = rateOf(s) * (sec + boosted * (bmul(s) - 1));
+  s.coins += e; s.life += e; s.t = now;
   return s;
 }
-const pub = s => ({ coins: s.coins, gens: s.gens, boostUntil: s.boostUntil, streak: s.streak, t: s.t, rate: rateOf(s), now: Date.now() });
+const gainOf = s => Math.floor(Math.cbrt(s.life / 1e7));
+const pub = s => ({ coins: s.coins, gens: s.gens, ups: s.ups, ok: s.ok, medals: s.medals, life: s.life, gain: gainOf(s), boostUntil: s.boostUntil, bmul: bmul(s), streak: s.streak, t: s.t, rate: rateOf(s), now: Date.now() });
 
 // ---------- 보안 도구 ----------
 const hmac = x => crypto.createHmac('sha256', SECRET).update(x).digest('base64url');
@@ -41,49 +96,14 @@ const verify = t => {
 const hashPw = pw => { const salt = crypto.randomBytes(16).toString('hex'); return salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex'); };
 const checkPw = (pw, h) => { const [salt, hex] = h.split(':'); return crypto.timingSafeEqual(crypto.scryptSync(pw, salt, 32), Buffer.from(hex, 'hex')); };
 
-// ---------- 문제 생성 (6학년 수학) ----------
-const R = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
-const gcd = (a, b) => (b ? gcd(b, a % b) : a);
-const fr = (n, d) => { const g = gcd(n, d); n /= g; d /= g; return d === 1 ? String(n) : `${n}/${d}`; };
-const num = x => String(+x.toFixed(3));
-const shuffle = a => a.map(x => [Math.random(), x]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
-const mk = (q, ans, cands, fb) => {
-  ans = String(ans);
-  const w = [...new Set(cands.map(String))].filter(x => x !== ans);
-  while (w.length < 3) { const x = String(fb()); if (x !== ans && !w.includes(x)) w.push(x); }
-  return { q, ans, wrong: w.slice(0, 3) };
-};
-const UNITS = {
-  frac: { label: '분수의 나눗셈', make(l) {
-    const m = 3 + l * 2, b = R(2, m), d = R(2, m), a = R(1, b + (l > 1 ? 3 : -1) || 1), c = R(1, d - 1 || 1);
-    return mk(`${fr(a, b)} ÷ ${fr(c, d)} = ?`, fr(a * d, b * c),
-      [fr(a * c, b * d), fr(b * c, a * d), fr(a * d + 1, b * c), fr(a * d, b * c + 1)], () => fr(R(1, 20), R(2, 9)));
-  } },
-  dec: { label: '소수의 나눗셈', make(l) {
-    const bs = l === 3 ? [0.25, 0.75, 1.5, 2.5] : [0.2, 0.4, 0.5, 0.6, 0.8];
-    const b = bs[R(0, bs.length - 1)], r = l === 1 ? R(2, 20) : l === 2 ? R(11, 60) / 10 : R(11, 99) / 10;
-    return mk(`${num(r * b)} ÷ ${b} = ?`, num(r), [num(r * 10), num(r / 10), num(r + 0.1), num(r * 2)], () => num(R(11, 300) / 10));
-  } },
-  ratio: { label: '비와 비율', make(l) {
-    const bs = l === 1 ? [10, 20, 25, 50] : l === 2 ? [4, 5, 8, 20, 25] : [8, 16, 40, 80, 125];
-    const B = bs[R(0, bs.length - 1)], A = R(1, B - 1), p = A / B * 100;
-    return mk(`비교하는 양이 ${A}, 기준량이 ${B}일 때 비율을 백분율로 나타내면?`, num(p) + '%',
-      [num((B - A) / B * 100) + '%', num(A / B) + '%', num(p * 10) + '%', num(B / A * 100) + '%'], () => R(1, 99) + '%');
-  } },
-  split: { label: '비례배분', make(l) {
-    const a = R(1, 5), b = R(1, 5), c = l === 3 ? R(1, 5) : 0, k = R(2, l * 4 + 4), N = k * (a + b + c);
-    const ratio = c ? `${a} : ${b} : ${c}` : `${a} : ${b}`;
-    return mk(`사탕 ${N}개를 ${ratio}로 나눌 때, 맨 앞 몫은 몇 개일까요?`, k * a,
-      [k * b, k * (a + b + c) - k * a, k * a + k, Math.round(N / a)], () => R(2, N));
-  } },
-};
+const { UNITS, genUnique, R, shuffle } = require('./problems');
 
 // ---------- 공통 ----------
 const res = (code, o) => ({ statusCode: code, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
 const fail = (code, msg) => { const e = new Error(msg); e.code = code; throw e; };
 async function loadState(uid) {
   const r = await sql`SELECT state FROM players WHERE user_id=${uid}`;
-  if (r.length) return r[0].state;
+  if (r.length) return norm(r[0].state);
   const s = newState();
   await sql`INSERT INTO players(user_id,state) VALUES(${uid},${JSON.stringify(s)}) ON CONFLICT DO NOTHING`;
   return s;
@@ -133,7 +153,7 @@ exports.handler = async event => {
     if (route === 'GET /me') {
       const u = (await sql`SELECT id,name,username,role FROM users WHERE id=${uid}`)[0];
       if (!u) fail(401, '다시 로그인해 주세요.');
-      const out = { user: u, gens: GENS, units: Object.fromEntries(Object.entries(UNITS).map(([k, v]) => [k, v.label])) };
+      const out = { user: u, gens: GENS, ups: UPS, units: Object.fromEntries(Object.entries(UNITS).map(([k, v]) => [k, v.label])) };
       if (u.role === 'student') { const s = tick(await loadState(uid)); await saveState(uid, s); out.state = pub(s); }
       return res(200, out);
     }
@@ -152,12 +172,15 @@ exports.handler = async event => {
     }
 
     if (route === 'POST /problem') {
-      const unit = UNITS[body.unit] ? body.unit : 'frac', level = [1, 2, 3].includes(+body.level) ? +body.level : 1;
-      const p = UNITS[unit].make(level), id = crypto.randomBytes(6).toString('hex');
-      const choices = shuffle([p.ans, ...p.wrong]);
-      // 정답은 토큰에 들어 있지 않고, 서버 비밀키로 만든 증표(proof)만 들어 있어 학생이 알아낼 수 없음
-      const token = sign({ id, uid, unit, level, q: p.q, choices, proof: hmac('ans:' + id + ':' + p.ans), exp: Date.now() + 5 * 60e3 });
-      return res(200, { token, q: p.q, choices, unit, level });
+      const keys = Object.keys(UNITS);
+      const key = body.unit === 'mix' ? keys[R(0, keys.length - 1)] : UNITS[body.unit] ? body.unit : keys[0];
+      const level = [1, 2, 3].includes(+body.level) ? +body.level : 1;
+      const seen = new Set((await sql`SELECT h FROM seen WHERE user_id=${uid} AND h LIKE ${key + ':%'}`).map(r => r.h));
+      const g = genUnique(key, level, seen);               // 이미 푼 문제는 건너뛰고 새 문제만 뽑음
+      if (g.cycled) await sql`DELETE FROM seen WHERE user_id=${uid} AND h LIKE ${key + ':%'}`;   // 한 바퀴 다 풀면 다시 섞기
+      const p = g.p, id = crypto.randomBytes(6).toString('hex'), choices = shuffle([p.ans, ...p.wrong]);
+      const token = sign({ id, uid, unit: key, level, h: g.h, q: p.q, choices, proof: hmac('ans:' + id + ':' + p.ans), exp: Date.now() + 5 * 60e3 });
+      return res(200, { token, q: p.q, choices, unit: key, level, cycled: g.cycled });
     }
 
     if (route === 'POST /answer') {
@@ -171,14 +194,31 @@ exports.handler = async event => {
       const correct = body.choice === answer;
       let reward = 0;
       if (correct) {
-        const mult = [1, 1.6, 2.5][p.level - 1];
-        reward = Math.round(Math.max(100, rateOf(s) * 45) * mult * (1 + Math.min(s.streak, 10) * 0.1));
-        s.coins += reward; s.streak++;
-        const now = Date.now(); s.boostUntil = Math.min(Math.max(s.boostUntil, now) + 60e3, now + 10 * 60e3);
+        const mult = [1, 1.6, 2.5][p.level - 1], cap = has(s, 'str1') ? 20 : 10;
+        reward = Math.round(Math.max(100, rateOf(s) * 45) * mult * (1 + Math.min(s.streak, cap) * 0.1) * rewMult(s));
+        s.coins += reward; s.life += reward; s.streak++; s.ok[p.unit] = (s.ok[p.unit] || 0) + 1;
+        const now = Date.now(); s.boostUntil = Math.min(Math.max(s.boostUntil, now) + boostSec(s) * 1000, now + 10 * 60e3);
       } else s.streak = 0;
       await saveState(uid, s);
       await sql`INSERT INTO answers(user_id,unit,level,question,picked,answer,correct) VALUES(${uid},${p.unit},${p.level},${p.q},${body.choice},${answer},${correct})`;
+      await sql`INSERT INTO seen(user_id,h) VALUES(${uid},${p.h}) ON CONFLICT DO NOTHING`;
       return res(200, { correct, answer, reward, state: pub(s) });
+    }
+
+    if (route === 'POST /upgrade') {
+      const u = UPS.find(x => x.id === body.id); if (!u) fail(400, '없는 연구예요.');
+      const s = tick(await loadState(uid)), why = canBuy(s, u); if (why) fail(400, why);
+      if (s.coins < u.cost) fail(400, '코인이 부족해요.');
+      s.coins -= u.cost; s.ups.push(u.id);
+      await saveState(uid, s); return res(200, pub(s));
+    }
+
+    if (route === 'POST /prestige') {
+      const s = tick(await loadState(uid)), gain = gainOf(s);
+      if (gain < 1) fail(400, '아직 메달을 받을 수 없어요.');
+      s.medals += gain; s.runs++;
+      Object.assign(s, { coins: 0, gens: GENS.map(() => 0), ups: [], life: 0, boostUntil: 0, t: Date.now() });
+      await saveState(uid, s); return res(200, pub(s));
     }
 
     // ----- 교사 전용 -----
@@ -190,7 +230,7 @@ exports.handler = async event => {
       const us = await sql`SELECT u.id,u.username,u.name,u.group_id,p.state FROM users u LEFT JOIN players p ON p.user_id=u.id WHERE u.role='student' ORDER BY u.username`;
       const as = await sql`SELECT user_id,unit,count(*)::int n,sum(correct::int)::int ok FROM answers GROUP BY user_id,unit`;
       const students = us.map(u => {
-        const st = u.state ? tick(u.state) : null, units = {};
+        const st = u.state ? tick(norm(u.state)) : null, units = {};
         as.filter(a => a.user_id === u.id).forEach(a => (units[a.unit] = { n: a.n, ok: a.ok }));
         return { id: u.id, username: u.username, name: u.name, groupId: u.group_id, coins: st ? st.coins : 0, rate: st ? rateOf(st) : 0, seen: u.state ? u.state.t : null, units };
       });
@@ -234,3 +274,5 @@ exports.handler = async event => {
     return res(500, { error: msg });
   }
 };
+
+exports._t = { rateOf, tick, UPS, GENS, canBuy, norm, newState, gainOf };

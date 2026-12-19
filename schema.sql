@@ -20,3 +20,10 @@ CREATE TABLE IF NOT EXISTS answers (
   created_at TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS answers_user ON answers(user_id, id DESC);
+
+-- 한 번 나온 문제를 학생별로 기억 (다시 나오지 않게)
+CREATE TABLE IF NOT EXISTS seen (
+  user_id INT REFERENCES users(id) ON DELETE CASCADE,
+  h TEXT NOT NULL,
+  PRIMARY KEY (user_id, h)
+);

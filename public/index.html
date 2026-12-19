@@ -49,12 +49,13 @@ th,td{padding:8px 6px;border-bottom:1.5px dashed var(--grid);text-align:left}
 .tw{overflow-x:auto}
 .low{color:var(--red)}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+#left{max-height:72vh;overflow:auto;padding-right:4px}.done{opacity:.55}.lock{color:var(--red);font-size:.9rem}
 </style>
 </head>
 <body><div id="app"></div>
 <script>
 const $=s=>document.querySelector(s);
-let tok=localStorage.getItem('tok'),me=null,cfg=null,st=null,off=0,prob=null,unit='frac',level=1,result=null,busy=false;
+let tok=localStorage.getItem('tok'),me=null,cfg=null,st=null,off=0,prob=null,unit='mix',level=1,result=null,busy=false,tab='gens';
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const math=s=>esc(s).replace(/(\d+)\/(\d+)/g,'<span class="fr"><i>$1</i><i>$2</i></span>');
 function fmt(n){n=Math.floor(n);if(n<10000)return n.toLocaleString('ko-KR');const U=['','만','억','조','경','해'];let o=[],i=0;while(n>0&&i<U.length){const v=n%10000;if(v)o.unshift(v.toLocaleString('ko-KR')+U[i]);n=Math.floor(n/10000);i++}return o.slice(0,2).join(' ')}
@@ -66,7 +67,7 @@ async function api(path,body){
 }
 const now=()=>Date.now()+off;
 function setState(s){st=s;off=s.now-Date.now()}
-function coinsNow(){const t=now(),sec=Math.max(0,(t-st.t)/1000),b=Math.max(0,Math.min(t,st.boostUntil)-st.t)/1000;return st.coins+st.rate*(sec+b)}
+function coinsNow(){const t=now(),sec=Math.max(0,(t-st.t)/1000),b=Math.max(0,Math.min(t,st.boostUntil)-st.t)/1000;return st.coins+st.rate*(sec+b*(st.bmul-1))}
 const cost=(i,n)=>{let c=0,o=st.gens[i];for(let k=0;k<n;k++)c+=Math.floor(cfg.gens[i].base*Math.pow(1.15,o+k));return c};
 function logout(){localStorage.removeItem('tok');tok=null;me=null;boot()}
 
@@ -90,48 +91,86 @@ function viewLogin(reg){
 }
 
 // ---------- 학생 화면 ----------
+const unitOpts=()=>({mix:'섞어서',...cfg.units});
+const okc=u=>u==='all'?Object.values(st.ok).reduce((a,b)=>a+b,0):(st.ok[u]||0);
+function why(u){
+  if(st.ups.includes(u.id))return'완료';
+  if(u.after&&!st.ups.includes(u.after))return'앞 단계 연구가 필요해요';
+  const r=u.req||{};
+  if(r.own&&st.gens[r.own[0]]<r.own[1])return`${cfg.gens[r.own[0]].name} ${r.own[1]}개 필요 (지금 ${st.gens[r.own[0]]}개)`;
+  if(r.ok&&okc(r.ok[0])<r.ok[1])return`${r.ok[0]==='all'?'모든 단원':cfg.units[r.ok[0]]} 정답 ${r.ok[1]}개 필요 (지금 ${okc(r.ok[0])}개)`;
+  return'';
+}
 function viewGame(){
-  $('#app').innerHTML=`<div class="top"><div><div class="big" id="coins">0</div><span class="boost" id="boost" hidden>x2 부스트</span>
-   <p class="sub">초당 <b id="rate"></b> 코인 · 연속 정답 <b id="streak"></b></p></div>
+  $('#app').innerHTML=`<div class="top"><div><div class="big" id="coins">0</div><span class="boost" id="boost" hidden></span>
+   <p class="sub">초당 <b id="rate"></b> 코인 · 연속 정답 <b id="streak"></b> · 메달 <b id="medals"></b>개</p></div>
    <div>${esc(me.name)} <button id="out">나가기</button></div></div>
-   <div class="cols"><section class="card"><h2>일꾼 고용</h2><div id="gens"></div></section>
-   <section class="card"><h2>수학 문제</h2><div class="chips" id="units"></div><div class="chips" id="lv"></div>
-    <div id="pb"></div></section></div>`;
+   <div class="cols"><section class="card"><div class="chips" id="tabs"></div><div id="left"></div></section>
+   <section class="card"><h2>수학 문제</h2><div class="chips" id="units"></div><div class="chips" id="lv"></div><div id="pb"></div></section></div>`;
   $('#out').onclick=()=>logout();
-  $('#units').innerHTML=Object.entries(cfg.units).map(([k,v])=>`<button class="chip ${k===unit?'on':''}" data-u="${k}">${esc(v)}</button>`).join('');
+  $('#units').innerHTML=Object.entries(unitOpts()).map(([k,v])=>`<button class="chip ${k===unit?'on':''}" data-u="${k}">${esc(v)}</button>`).join('');
   $('#lv').innerHTML=['하','중','상'].map((v,i)=>`<button class="chip ${i+1===level?'on':''}" data-l="${i+1}">난이도 ${v}</button>`).join('')+'<span class="sub" style="align-self:center">난이도가 높을수록 보상이 커요</span>';
   $('#units').onclick=e=>{const k=e.target.dataset.u;if(k){unit=k;prob=null;result=null;viewGame()}};
   $('#lv').onclick=e=>{const k=e.target.dataset.l;if(k){level=+k;prob=null;result=null;viewGame()}};
-  drawGens();drawProb();
+  $('#tabs').onclick=e=>{const k=e.target.dataset.t;if(k){tab=k;drawLeft()}};
+  $('#left').onclick=async e=>{
+    const b=e.target.closest('button');if(!b||busy)return;busy=true;
+    try{
+      if(b.dataset.g!==undefined)setState(await api('/buy',{gen:+b.dataset.g,n:+b.dataset.n}));
+      else if(b.dataset.up)setState(await api('/upgrade',{id:b.dataset.up}));
+      else if(b.dataset.pre){
+        if(!confirm(`메달 ${st.gain}개를 받고 처음부터 다시 시작할까요?\n코인·일꾼·연구는 사라지고, 메달과 정답 기록은 남아요.`)){busy=false;return}
+        setState(await api('/prestige',{}));
+      }
+      drawLeft();
+    }catch(x){alert(x.message)}
+    busy=false};
+  drawLeft();drawProb();
 }
-function drawGens(){
-  $('#gens').innerHTML=cfg.gens.map((g,i)=>`<div class="gen"><b>${esc(g.name)} <span style="font-weight:400">× ${st.gens[i]}</span></b>
-   <div class="btns"><button data-g="${i}" data-n="1"></button><button data-g="${i}" data-n="10"></button></div>
-   <small>1개당 초당 ${g.rate} 코인</small></div>`).join('');
-  $('#gens').onclick=async e=>{const b=e.target.closest('button');if(!b||busy)return;busy=true;
-    try{setState(await api('/buy',{gen:+b.dataset.g,n:+b.dataset.n}));drawGens()}catch(x){alert(x.message)}busy=false};
-  paint(true);
+function genNote(i){const n=st.gens[i],nx=[10,25,50,100,200].find(m=>m>n);
+  return `1개당 기본 초당 ${cfg.gens[i].rate}${nx?` · ${nx}개가 되면 생산 ×2`:' · 보너스 모두 달성!'}`}
+function drawLeft(){
+  $('#tabs').innerHTML=[['gens','일꾼 고용'],['ups','연구'],['medal','메달']].map(([k,v])=>`<button class="chip ${k===tab?'on':''}" data-t="${k}">${v}</button>`).join('');
+  const L=$('#left');
+  if(tab==='gens'){
+    L.innerHTML=cfg.gens.map((g,i)=>(i===0||st.gens[i-1]>0||st.gens[i]>0)?`<div class="gen"><b>${esc(g.name)} <span style="font-weight:400">× ${st.gens[i]}</span></b>
+      <div class="btns"><button data-g="${i}" data-n="1"></button><button data-g="${i}" data-n="10"></button></div><small>${genNote(i)}</small></div>`:'').join('');
+  }else if(tab==='ups'){
+    const list=cfg.ups.filter(u=>(u.gen===undefined||st.gens[u.gen]>0)&&(!u.after||st.ups.includes(u.after)||st.ups.includes(u.id)));
+    const open=list.filter(u=>!st.ups.includes(u.id)).map(u=>({u,w:why(u)})).sort((a,b)=>(!!a.w-!!b.w)||a.u.cost-b.u.cost);
+    L.innerHTML=`<p class="sub">연구는 코인과 함께 일꾼·정답 수 조건이 필요해요. 문제를 많이 풀수록 열려요. (완료 ${st.ups.length}/${cfg.ups.length})</p>`+
+      (open.map(({u,w})=>`<div class="gen"><b>${esc(u.name)}</b><div class="btns">${w?'':`<button data-up="${u.id}" data-cost="${u.cost}">${fmt(u.cost)}</button>`}</div>
+        <small>${esc(u.desc)}${w?` · <span class="lock">${esc(w)}</span> · ${fmt(u.cost)} 코인`:''}</small></div>`).join('')||'<p>지금 열려 있는 연구를 모두 샀어요!</p>');
+  }else{
+    const g=st.gain;
+    L.innerHTML=`<h2>수학 올림피아드 메달</h2><p>메달 <b>${st.medals}</b>개 → 모든 생산 +${st.medals*10}%</p>
+      <p>이번 도전에서 번 코인: <b>${fmt(st.life)}</b><br>지금 받을 수 있는 메달: <b>${g}</b>개</p>
+      <p class="sub">처음부터 다시 시작하면 메달을 받아요. 코인·일꾼·연구는 사라지지만, 메달과 정답 기록은 남아서 다음 도전이 훨씬 빨라져요. (메달 1개는 이번 도전에서 천만 코인을 벌면 받아요.)</p>
+      <button data-pre="1" ${g<1?'disabled':''}>메달 받고 다시 시작</button>`;
+  }
+  paint();
 }
 function drawProb(){
   const box=$('#pb');
   if(!prob){box.innerHTML=`<button id="go" style="width:100%;font-size:1.2rem;padding:14px">${result?'다음 문제':'문제 받기'}</button>${result?msgHtml():''}<p class="err" id="e"></p>`;
     $('#go').onclick=async()=>{try{prob=await api('/problem',{unit,level});result=null;drawProb()}catch(x){$('#e').textContent=x.message}};return}
-  box.innerHTML=`<div class="q">${math(prob.q)}</div><div class="choices">${prob.choices.map(c=>`<button data-c="${esc(c)}">${math(c)}</button>`).join('')}</div><div id="m"></div>`;
+  box.innerHTML=`<p class="sub">${esc(cfg.units[prob.unit])}</p>${prob.cycled?'<p class="sub">이 단원의 문제를 한 바퀴 다 풀었어요! 문제를 다시 섞어서 내요.</p>':''}<div class="q">${math(prob.q)}</div><div class="choices">${prob.choices.map(c=>`<button data-c="${esc(c)}">${math(c)}</button>`).join('')}</div><div id="m"></div>`;
   $('.choices').onclick=async e=>{const b=e.target.closest('button');if(!b||busy)return;busy=true;
     const btns=[...document.querySelectorAll('.choices button')];btns.forEach(x=>x.disabled=true);
     try{const d=await api('/answer',{token:prob.token,choice:b.dataset.c});setState(d.state);
       btns.forEach(x=>{if(x.dataset.c===d.answer)x.classList.add('ok');else if(x===b)x.classList.add('no')});
       result=d;$('#m').innerHTML=msgHtml()+'<p><button id="nx">다음 문제</button></p>';
-      $('#nx').onclick=()=>{prob=null;drawProb();$('#go').click()};drawGens()}
+      $('#nx').onclick=()=>{prob=null;drawProb();$('#go').click()};drawLeft()}
     catch(x){$('#m').innerHTML=`<p class="err">${esc(x.message)}</p>`;prob=null;setTimeout(drawProb,1500)}busy=false};
 }
-const msgHtml=()=>result?result.correct?`<div class="msg good"><b>정답!</b> +${fmt(result.reward)} 코인 · 60초 동안 생산량 2배</div>`:`<div class="msg bad"><b>아쉬워요.</b> 정답은 ${math(result.answer)} 이에요. 다음 문제로 다시 도전해 봐요.</div>`:'';
-function paint(force){
-  if(!st||!$('#coins'))return;const c=coinsNow();
-  $('#coins').textContent=fmt(c);$('#rate').textContent=fmt(st.rate*(now()<st.boostUntil?2:1));$('#streak').textContent=st.streak;
-  $('#boost').hidden=now()>=st.boostUntil;
-  document.querySelectorAll('#gens button').forEach(b=>{const i=+b.dataset.g,n=+b.dataset.n,k=cost(i,n);
-    b.textContent=`${n}개 · ${fmt(k)}`;b.disabled=c<k});
+const msgHtml=()=>result?result.correct?`<div class="msg good"><b>정답!</b> +${fmt(result.reward)} 코인 · 생산량 ${result.state.bmul}배 부스트</div>`:`<div class="msg bad"><b>아쉬워요.</b> 정답은 ${math(result.answer)} 이에요. 다음 문제로 다시 도전해 봐요.</div>`:'';
+function paint(){
+  if(!st||!$('#coins'))return;const c=coinsNow(),boosted=now()<st.boostUntil;
+  $('#coins').textContent=fmt(c);$('#rate').textContent=fmt(st.rate*(boosted?st.bmul:1));$('#streak').textContent=st.streak;$('#medals').textContent=st.medals;
+  $('#boost').hidden=!boosted;$('#boost').textContent=`x${st.bmul} 부스트 ${Math.max(0,Math.ceil((st.boostUntil-now())/1000))}초`;
+  document.querySelectorAll('#left button').forEach(b=>{
+    if(b.dataset.g!==undefined){const i=+b.dataset.g,n=+b.dataset.n,k=cost(i,n);b.textContent=`${n}개 · ${fmt(k)}`;b.disabled=c<k}
+    else if(b.dataset.up)b.disabled=c<+b.dataset.cost});
 }
 setInterval(paint,200);
 setInterval(async()=>{if(st&&me&&me.role==='student'&&!busy&&document.hidden===false){try{setState(await api('/sync',{}))}catch{}}},20000);
