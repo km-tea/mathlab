@@ -1,7 +1,11 @@
 const { neon } = require('@neondatabase/serverless');
 const crypto = require('crypto');
-const sql = neon(process.env.DATABASE_URL);
-const SECRET = process.env.APP_SECRET || 'dev-secret-change-me';
+let _sql;
+const sql = (...a) => {
+  if (!process.env.DATABASE_URL) fail(500, 'Netlify 환경변수 DATABASE_URL이 없어요. 설정 후 Deploys에서 다시 배포해 주세요.');
+  return (_sql = _sql || neon(process.env.DATABASE_URL))(...a);
+};
+const SECRET = process.env.APP_SECRET;
 
 // ---------- 게임 설정 (가격·생산량은 서버가 기준) ----------
 const GENS = [
@@ -93,13 +97,23 @@ exports.handler = async event => {
     const route = event.httpMethod + ' ' + path;
     const q = event.queryStringParameters || {};
 
+    if (!process.env.APP_SECRET) fail(500, 'Netlify 환경변수 APP_SECRET이 없어요.');
+    if (route === 'GET /health') {   // 설정 점검용: 사이트주소/api/health
+      const out = { DATABASE_URL: !!process.env.DATABASE_URL, APP_SECRET: true, TEACHER_CODE: !!process.env.TEACHER_CODE };
+      try { out.users = (await sql`SELECT count(*)::int n FROM users`)[0].n; out.db = 'ok'; }
+      catch (e) { out.db = e.code === '42P01' ? 'schema.sql 미실행(테이블 없음)' : '연결 실패: ' + String(e.message).slice(0, 100); }
+      return res(200, out);
+    }
+
     if (route === 'POST /register') {
       const { username, name, password, teacherCode } = body;
       if (!/^[a-zA-Z0-9가-힣_-]{2,20}$/.test(username || '')) fail(400, '아이디는 2~20자(한글·영문·숫자)로 만들어 주세요.');
       if (!name || name.length > 20) fail(400, '이름을 입력해 주세요.');
       if (!password || password.length < 4) fail(400, '비밀번호는 4자 이상이에요.');
-      let role = 'student';
-      if (teacherCode) { if (teacherCode !== process.env.TEACHER_CODE) fail(403, '교사 인증 코드가 맞지 않아요.'); role = 'teacher'; }
+      if (!process.env.TEACHER_CODE) fail(500, 'Netlify 환경변수 TEACHER_CODE가 없어요.');
+      if (!teacherCode) fail(403, '학생 계정은 선생님이 만들어 줘요. 선생님께 아이디를 받아 주세요.');
+      if (teacherCode !== process.env.TEACHER_CODE) fail(403, '교사 인증 코드가 맞지 않아요.');
+      const role = 'teacher';
       const dup = await sql`SELECT 1 FROM users WHERE username=${username}`;
       if (dup.length) fail(409, '이미 있는 아이디예요.');
       const u = (await sql`INSERT INTO users(username,name,pass_hash,role) VALUES(${username},${name},${hashPw(password)},${role}) RETURNING id`)[0];
@@ -182,6 +196,26 @@ exports.handler = async event => {
       });
       return res(200, { students, units: Object.fromEntries(Object.entries(UNITS).map(([k, v]) => [k, v.label])) });
     }
+    if (route === 'POST /teacher/students') {
+      const list = Array.isArray(body.students) ? body.students.slice(0, 60) : [];
+      const taken = new Set((await sql`SELECT username FROM users`).map(r => r.username));
+      const results = []; let seq = 1;
+      for (const s of list) {
+        const name = String(s.name || '').trim(); let username = String(s.username || '').trim(), password = String(s.password || '').trim();
+        const bad = m => results.push({ name, username, ok: false, error: m });
+        if (!name || name.length > 20) { bad('이름을 확인해 주세요'); continue; }
+        if (!username) { while (taken.has('s' + String(seq).padStart(2, '0'))) seq++; username = 's' + String(seq).padStart(2, '0'); }
+        if (!password) password = String(crypto.randomInt(1000, 10000));
+        if (!/^[a-zA-Z0-9가-힣_-]{2,20}$/.test(username)) { bad('아이디 형식 오류'); continue; }
+        if (password.length < 4) { bad('비밀번호는 4자 이상'); continue; }
+        if (taken.has(username)) { bad('이미 있는 아이디'); continue; }
+        try {
+          await sql`INSERT INTO users(username,name,pass_hash,role) VALUES(${username},${name},${hashPw(password)},'student')`;
+          taken.add(username); results.push({ name, username, password, ok: true });
+        } catch (e) { bad('저장 실패'); }
+      }
+      return res(200, { results });
+    }
     if (route === 'GET /teacher/wrong') {
       const r = await sql`SELECT unit,question,picked,answer,created_at FROM answers WHERE user_id=${+q.uid} AND NOT correct ORDER BY id DESC LIMIT 20`;
       return res(200, { wrong: r });
@@ -194,6 +228,9 @@ exports.handler = async event => {
     fail(404, '없는 주소예요.');
   } catch (e) {
     if (!e.code || typeof e.code !== 'number') console.error(e);
-    return res(typeof e.code === 'number' ? e.code : 500, { error: typeof e.code === 'number' ? e.message : '서버 오류가 발생했어요.' });
+    if (typeof e.code === 'number') return res(e.code, { error: e.message });
+    const msg = e.code === '42P01' ? '데이터베이스 테이블이 없어요. Neon SQL Editor에서 schema.sql을 실행해 주세요.'
+      : '서버 오류: ' + String(e.message || e).slice(0, 120);
+    return res(500, { error: msg });
   }
 };

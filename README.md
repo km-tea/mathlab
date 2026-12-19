@@ -10,7 +10,9 @@
    - `DATABASE_URL` : Neon 연결 문자열
    - `APP_SECRET` : 아무도 모르는 긴 임의 문자열 (로그인·정답 보안용)
    - `TEACHER_CODE` : 교사 가입용 인증 코드 (교사만 아는 값)
-4. 배포 후 사이트에서 **가입하기** → 교사는 '교사 인증 코드'를 함께 입력, 학생은 비워 둠
+4. 환경변수를 넣거나 바꾼 뒤에는 Netlify **Deploys > Trigger deploy**로 다시 배포해야 반영돼요.
+5. `사이트주소/api/health`를 열어 설정을 점검해요. (DATABASE_URL, APP_SECRET, TEACHER_CODE가 true, db가 ok면 정상)
+6. 사이트에서 **교사 가입**(인증 코드 입력) → 로그인 → 교사 화면의 **학생 계정 만들기**에서 학생 계정을 만들어요.
 
 ## 보안 구조
 - 코인 계산·구매·정답 판정·보상 지급은 모두 서버(`netlify/functions/api.js`)가 처리 → 학생이 개발자도구로 조작 불가

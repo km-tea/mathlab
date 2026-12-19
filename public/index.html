@@ -41,7 +41,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 .msg.good{border-color:var(--green)}.msg.bad{border-color:var(--red)}
 .boost{display:inline-block;margin-left:8px;padding:2px 10px;border-radius:99px;background:var(--pencil);border:2px solid var(--ink);font-family:'Jua';font-size:.9rem}
 .err{color:var(--red);min-height:1.4em;margin:8px 0 0}
-input,select{font:inherit;padding:9px;border:2px solid var(--ink);border-radius:6px;width:100%;background:#fff;color:var(--ink)}
+input,select,textarea{font:inherit;padding:9px;border:2px solid var(--ink);border-radius:6px;width:100%;background:#fff;color:var(--ink)}
 label{display:block;margin:10px 0 4px}
 .login{max-width:380px;margin:8vh auto 0}
 table{width:100%;border-collapse:collapse;font-size:.95rem}
@@ -61,7 +61,7 @@ function fmt(n){n=Math.floor(n);if(n<10000)return n.toLocaleString('ko-KR');cons
 async function api(path,body){
   const r=await fetch('/api'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(tok?{Authorization:'Bearer '+tok}:{})},body:body?JSON.stringify(body):undefined});
   const d=await r.json().catch(()=>({}));
-  if(!r.ok){if(r.status===401&&tok){logout(true)}throw new Error(d.error||'오류가 발생했어요.')}
+  if(!r.ok){if(r.status===401&&tok){logout(true)}throw new Error(d.error||`서버 응답 오류 (${r.status}). 주소/api/health 를 열어 설정을 확인해 주세요.`)}
   return d;
 }
 const now=()=>Date.now()+off;
@@ -73,16 +73,16 @@ function logout(){localStorage.removeItem('tok');tok=null;me=null;boot()}
 // ---------- 로그인 ----------
 function viewLogin(reg){
   $('#app').innerHTML=`<div class="card login"><h1 class="big" style="margin:0 0 12px">수학 연구소</h1>
-  <p class="sub">문제를 풀어 코인을 벌고, 일꾼을 고용해 연구소를 키워 보세요.</p>
+  <p class="sub">${reg?'교사 인증 코드로 교사 계정을 만들어요.':'선생님이 알려 준 아이디와 비밀번호로 들어와요.'}</p>
   <form id="f">
    <label for="u">아이디</label><input id="u" autocomplete="username" required>
    ${reg?'<label for="n">이름</label><input id="n" required>':''}
    <label for="p">비밀번호</label><input id="p" type="password" autocomplete="${reg?'new':'current'}-password" required>
-   ${reg?'<label for="t">교사 인증 코드 (교사만)</label><input id="t">':''}
+   ${reg?'<label for="t">교사 인증 코드</label><input id="t" required>':''}
    <p class="err" id="e" role="alert"></p>
-   <button style="width:100%;font-size:1.1rem">${reg?'가입하기':'들어가기'}</button>
+   <button style="width:100%;font-size:1.1rem">${reg?'교사 가입':'들어가기'}</button>
   </form>
-  <p style="text-align:center;margin-bottom:0"><button type="button" class="chip" id="sw">${reg?'이미 계정이 있어요':'처음이에요 (가입)'}</button></p></div>`;
+  <p style="text-align:center;margin-bottom:0"><button type="button" class="chip" id="sw">${reg?'이미 계정이 있어요':'교사 가입'}</button></p></div>`;
   $('#sw').onclick=()=>viewLogin(!reg);
   $('#f').onsubmit=async e=>{e.preventDefault();
     try{const d=await api(reg?'/register':'/login',{username:$('#u').value.trim(),name:reg?$('#n').value.trim():undefined,password:$('#p').value,teacherCode:reg?$('#t').value.trim()||undefined:undefined});
@@ -147,8 +147,18 @@ async function viewTeacher(){
    ${U.map(([k])=>{const p=pct(s.units[k]);return `<td class="${p!==null&&p<60?'low':''}">${p===null?'-':p+'%'}</td>`}).join('')}
    <td>${fmt(s.coins)}</td><td>${s.seen?new Date(s.seen).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'-'}</td>
    <td><button data-w="${s.id}">오답</button> <button data-r="${s.id}">비번 초기화</button></td></tr>`}).join('')||'<tr><td colspan="9">아직 가입한 학생이 없어요. 학생에게 아이디와 비밀번호를 만들어 가입하도록 안내해 주세요.</td></tr>'}
-  </tbody></table></div><p class="sub">60% 미만인 단원은 빨간색으로 표시돼요.</p></div><div id="wr"></div>`;
+  </tbody></table></div><p class="sub">60% 미만인 단원은 빨간색으로 표시돼요.</p></div><div class="card" style="margin-top:16px"><h2>학생 계정 만들기</h2>
+  <p class="sub">한 줄에 한 명씩 입력해요. <b>이름</b>만 쓰면 아이디·비밀번호가 자동으로 만들어지고, 직접 정하려면 <b>이름,아이디,비밀번호</b>로 써요. (한 번에 60명까지)</p>
+  <textarea id="bulk" rows="6" placeholder="김하늘&#10;이도윤,doyun,1234"></textarea>
+  <p><button id="mk">계정 만들기</button></p><div id="mkres"></div></div><div id="wr"></div>`;
   $('#out').onclick=()=>logout();$('#rf').onclick=viewTeacher;
+  $('#mk').onclick=async()=>{
+    const list=$('#bulk').value.split('\n').map(x=>x.trim()).filter(Boolean).map(l=>{const [name,username,password]=l.split(',').map(x=>x.trim());return{name,username,password}});
+    if(!list.length)return;
+    try{const r=await api('/teacher/students',{students:list});
+      $('#mkres').innerHTML=`<div class="tw"><table><thead><tr><th>이름</th><th>아이디</th><th>비밀번호</th><th>결과</th></tr></thead><tbody>${r.results.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.username||'')}</td><td>${esc(x.password||'')}</td><td class="${x.ok?'':'low'}">${x.ok?'만들었어요':esc(x.error)}</td></tr>`).join('')}</tbody></table></div><p class="sub">비밀번호는 지금 화면에서만 볼 수 있어요. 인쇄하거나 캡처해서 나눠 주세요. 나중에는 '비번 초기화'로 새로 정할 수 있어요.</p><button onclick="window.print()">인쇄</button>`;
+      if(r.results.some(x=>x.ok))$('#bulk').value='';
+    }catch(x){alert(x.message)}};
   $('tbody').onclick=async e=>{const b=e.target.closest('button');if(!b)return;
     if(b.dataset.w){const w=(await api('/teacher/wrong?uid='+b.dataset.w)).wrong;
       $('#wr').innerHTML=`<div class="card" style="margin-top:16px"><h2>최근 오답 (최대 20개)</h2>${w.map(x=>`<p>[${esc(d.units[x.unit]||x.unit)}] ${math(x.question)}<br>고른 답 ${math(x.picked)} → 정답 ${math(x.answer)}</p>`).join('')||'<p>오답 기록이 없어요.</p>'}</div>`;
