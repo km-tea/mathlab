@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>수학 연구소</title>
+<link href="https://fonts.googleapis.com/css2?family=Jua&family=Gowun+Dodum&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#f3f6ee;--grid:#d3e3d6;--ink:#1e2a5a;--pencil:#f2b632;--red:#d6453d;--green:#2e8b6a;--card:#fffef8}
+*{box-sizing:border-box}
+body{margin:0;font-family:'Gowun Dodum',sans-serif;color:var(--ink);background:var(--paper);
+ background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px}
+h1,h2,.big,.chip,button{font-family:'Jua','Gowun Dodum',sans-serif}
+#app{max-width:1040px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:2px solid var(--ink);border-radius:8px;padding:16px;box-shadow:3px 3px 0 var(--ink)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.big{font-size:clamp(2rem,6vw,3.2rem);line-height:1.1;background:linear-gradient(transparent 62%,var(--pencil) 62%);display:inline-block}
+.sub{margin:4px 0 0;font-size:.95rem}
+.cols{display:grid;grid-template-columns:1fr 1.15fr;gap:16px;align-items:start}
+@media(max-width:760px){.cols{grid-template-columns:1fr}}
+h2{margin:0 0 10px;font-size:1.3rem;font-weight:400}
+button{cursor:pointer;border:2px solid var(--ink);background:var(--card);color:var(--ink);border-radius:6px;padding:8px 12px;font-size:1rem}
+button:hover:not(:disabled){background:var(--pencil)}
+button:disabled{opacity:.4;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+.gen{display:grid;grid-template-columns:1fr auto;gap:4px 8px;padding:10px 0;border-bottom:1.5px dashed var(--grid)}
+.gen:last-child{border:0}
+.gen b{font-size:1.05rem}.gen small{grid-column:1}.gen .btns{grid-row:1/3;grid-column:2;display:flex;gap:6px;align-items:center}
+.btns button{padding:6px 8px;font-size:.9rem;line-height:1.2}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.chip{padding:5px 12px;border-radius:99px;font-size:.95rem}.chip.on{background:var(--ink);color:#fff}
+.chip.on:hover:not(:disabled){background:var(--ink)}
+.q{font-size:1.6rem;margin:14px 0;min-height:3.2rem;font-family:'Jua',sans-serif;line-height:1.5}
+.choices{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.choices button{font-size:1.35rem;padding:14px 8px;background:#fff}
+.choices .ok{background:var(--green);color:#fff;border-color:var(--green)}
+.choices .no{background:var(--red);color:#fff;border-color:var(--red)}
+.fr{display:inline-grid;text-align:center;vertical-align:middle;margin:0 .15em;line-height:1.25}
+.fr i{font-style:normal;padding:0 .25em}.fr i:first-child{border-bottom:2px solid currentColor}
+.msg{margin-top:12px;padding:10px;border-radius:6px;border:2px solid var(--ink);background:#fff}
+.msg.good{border-color:var(--green)}.msg.bad{border-color:var(--red)}
+.boost{display:inline-block;margin-left:8px;padding:2px 10px;border-radius:99px;background:var(--pencil);border:2px solid var(--ink);font-family:'Jua';font-size:.9rem}
+.err{color:var(--red);min-height:1.4em;margin:8px 0 0}
+input,select{font:inherit;padding:9px;border:2px solid var(--ink);border-radius:6px;width:100%;background:#fff;color:var(--ink)}
+label{display:block;margin:10px 0 4px}
+.login{max-width:380px;margin:8vh auto 0}
+table{width:100%;border-collapse:collapse;font-size:.95rem}
+th,td{padding:8px 6px;border-bottom:1.5px dashed var(--grid);text-align:left}
+.tw{overflow-x:auto}
+.low{color:var(--red)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body><div id="app"></div>
+<script>
+const $=s=>document.querySelector(s);
+let tok=localStorage.getItem('tok'),me=null,cfg=null,st=null,off=0,prob=null,unit='frac',level=1,result=null,busy=false;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const math=s=>esc(s).replace(/(\d+)\/(\d+)/g,'<span class="fr"><i>$1</i><i>$2</i></span>');
+function fmt(n){n=Math.floor(n);if(n<10000)return n.toLocaleString('ko-KR');const U=['','만','억','조','경','해'];let o=[],i=0;while(n>0&&i<U.length){const v=n%10000;if(v)o.unshift(v.toLocaleString('ko-KR')+U[i]);n=Math.floor(n/10000);i++}return o.slice(0,2).join(' ')}
+async function api(path,body){
+  const r=await fetch('/api'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(tok?{Authorization:'Bearer '+tok}:{})},body:body?JSON.stringify(body):undefined});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){if(r.status===401&&tok){logout(true)}throw new Error(d.error||'오류가 발생했어요.')}
+  return d;
+}
+const now=()=>Date.now()+off;
+function setState(s){st=s;off=s.now-Date.now()}
+function coinsNow(){const t=now(),sec=Math.max(0,(t-st.t)/1000),b=Math.max(0,Math.min(t,st.boostUntil)-st.t)/1000;return st.coins+st.rate*(sec+b)}
+const cost=(i,n)=>{let c=0,o=st.gens[i];for(let k=0;k<n;k++)c+=Math.floor(cfg.gens[i].base*Math.pow(1.15,o+k));return c};
+function logout(){localStorage.removeItem('tok');tok=null;me=null;boot()}
+
+// ---------- 로그인 ----------
+function viewLogin(reg){
+  $('#app').innerHTML=`<div class="card login"><h1 class="big" style="margin:0 0 12px">수학 연구소</h1>
+  <p class="sub">문제를 풀어 코인을 벌고, 일꾼을 고용해 연구소를 키워 보세요.</p>
+  <form id="f">
+   <label for="u">아이디</label><input id="u" autocomplete="username" required>
+   ${reg?'<label for="n">이름</label><input id="n" required>':''}
+   <label for="p">비밀번호</label><input id="p" type="password" autocomplete="${reg?'new':'current'}-password" required>
+   ${reg?'<label for="t">교사 인증 코드 (교사만)</label><input id="t">':''}
+   <p class="err" id="e" role="alert"></p>
+   <button style="width:100%;font-size:1.1rem">${reg?'가입하기':'들어가기'}</button>
+  </form>
+  <p style="text-align:center;margin-bottom:0"><button type="button" class="chip" id="sw">${reg?'이미 계정이 있어요':'처음이에요 (가입)'}</button></p></div>`;
+  $('#sw').onclick=()=>viewLogin(!reg);
+  $('#f').onsubmit=async e=>{e.preventDefault();
+    try{const d=await api(reg?'/register':'/login',{username:$('#u').value.trim(),name:reg?$('#n').value.trim():undefined,password:$('#p').value,teacherCode:reg?$('#t').value.trim()||undefined:undefined});
+      tok=d.token;localStorage.setItem('tok',tok);boot()}catch(x){$('#e').textContent=x.message}}
+}
+
+// ---------- 학생 화면 ----------
+function viewGame(){
+  $('#app').innerHTML=`<div class="top"><div><div class="big" id="coins">0</div><span class="boost" id="boost" hidden>x2 부스트</span>
+   <p class="sub">초당 <b id="rate"></b> 코인 · 연속 정답 <b id="streak"></b></p></div>
+   <div>${esc(me.name)} <button id="out">나가기</button></div></div>
+   <div class="cols"><section class="card"><h2>일꾼 고용</h2><div id="gens"></div></section>
+   <section class="card"><h2>수학 문제</h2><div class="chips" id="units"></div><div class="chips" id="lv"></div>
+    <div id="pb"></div></section></div>`;
+  $('#out').onclick=()=>logout();
+  $('#units').innerHTML=Object.entries(cfg.units).map(([k,v])=>`<button class="chip ${k===unit?'on':''}" data-u="${k}">${esc(v)}</button>`).join('');
+  $('#lv').innerHTML=['하','중','상'].map((v,i)=>`<button class="chip ${i+1===level?'on':''}" data-l="${i+1}">난이도 ${v}</button>`).join('')+'<span class="sub" style="align-self:center">난이도가 높을수록 보상이 커요</span>';
+  $('#units').onclick=e=>{const k=e.target.dataset.u;if(k){unit=k;prob=null;result=null;viewGame()}};
+  $('#lv').onclick=e=>{const k=e.target.dataset.l;if(k){level=+k;prob=null;result=null;viewGame()}};
+  drawGens();drawProb();
+}
+function drawGens(){
+  $('#gens').innerHTML=cfg.gens.map((g,i)=>`<div class="gen"><b>${esc(g.name)} <span style="font-weight:400">× ${st.gens[i]}</span></b>
+   <div class="btns"><button data-g="${i}" data-n="1"></button><button data-g="${i}" data-n="10"></button></div>
+   <small>1개당 초당 ${g.rate} 코인</small></div>`).join('');
+  $('#gens').onclick=async e=>{const b=e.target.closest('button');if(!b||busy)return;busy=true;
+    try{setState(await api('/buy',{gen:+b.dataset.g,n:+b.dataset.n}));drawGens()}catch(x){alert(x.message)}busy=false};
+  paint(true);
+}
+function drawProb(){
+  const box=$('#pb');
+  if(!prob){box.innerHTML=`<button id="go" style="width:100%;font-size:1.2rem;padding:14px">${result?'다음 문제':'문제 받기'}</button>${result?msgHtml():''}<p class="err" id="e"></p>`;
+    $('#go').onclick=async()=>{try{prob=await api('/problem',{unit,level});result=null;drawProb()}catch(x){$('#e').textContent=x.message}};return}
+  box.innerHTML=`<div class="q">${math(prob.q)}</div><div class="choices">${prob.choices.map(c=>`<button data-c="${esc(c)}">${math(c)}</button>`).join('')}</div><div id="m"></div>`;
+  $('.choices').onclick=async e=>{const b=e.target.closest('button');if(!b||busy)return;busy=true;
+    const btns=[...document.querySelectorAll('.choices button')];btns.forEach(x=>x.disabled=true);
+    try{const d=await api('/answer',{token:prob.token,choice:b.dataset.c});setState(d.state);
+      btns.forEach(x=>{if(x.dataset.c===d.answer)x.classList.add('ok');else if(x===b)x.classList.add('no')});
+      result=d;$('#m').innerHTML=msgHtml()+'<p><button id="nx">다음 문제</button></p>';
+      $('#nx').onclick=()=>{prob=null;drawProb();$('#go').click()};drawGens()}
+    catch(x){$('#m').innerHTML=`<p class="err">${esc(x.message)}</p>`;prob=null;setTimeout(drawProb,1500)}busy=false};
+}
+const msgHtml=()=>result?result.correct?`<div class="msg good"><b>정답!</b> +${fmt(result.reward)} 코인 · 60초 동안 생산량 2배</div>`:`<div class="msg bad"><b>아쉬워요.</b> 정답은 ${math(result.answer)} 이에요. 다음 문제로 다시 도전해 봐요.</div>`:'';
+function paint(force){
+  if(!st||!$('#coins'))return;const c=coinsNow();
+  $('#coins').textContent=fmt(c);$('#rate').textContent=fmt(st.rate*(now()<st.boostUntil?2:1));$('#streak').textContent=st.streak;
+  $('#boost').hidden=now()>=st.boostUntil;
+  document.querySelectorAll('#gens button').forEach(b=>{const i=+b.dataset.g,n=+b.dataset.n,k=cost(i,n);
+    b.textContent=`${n}개 · ${fmt(k)}`;b.disabled=c<k});
+}
+setInterval(paint,200);
+setInterval(async()=>{if(st&&me&&me.role==='student'&&!busy&&document.hidden===false){try{setState(await api('/sync',{}))}catch{}}},20000);
+
+// ---------- 교사 화면 ----------
+async function viewTeacher(){
+  const d=await api('/teacher'),U=Object.entries(d.units);
+  const pct=u=>u?Math.round(u.ok/u.n*100):null;
+  $('#app').innerHTML=`<div class="top"><h1 class="big" style="margin:0">교사 화면</h1><div>${esc(me.name)} <button id="rf">새로고침</button> <button id="out">나가기</button></div></div>
+  <div class="card"><div class="tw"><table><thead><tr><th>이름</th><th>푼 문제</th><th>정답률</th>${U.map(([,l])=>`<th>${esc(l)}</th>`).join('')}<th>코인</th><th>마지막 접속</th><th></th></tr></thead><tbody>
+  ${d.students.map(s=>{const n=Object.values(s.units).reduce((a,u)=>a+u.n,0),ok=Object.values(s.units).reduce((a,u)=>a+u.ok,0);
+   return `<tr><td>${esc(s.name)}<br><small>${esc(s.username)}</small></td><td>${n}</td><td>${n?Math.round(ok/n*100)+'%':'-'}</td>
+   ${U.map(([k])=>{const p=pct(s.units[k]);return `<td class="${p!==null&&p<60?'low':''}">${p===null?'-':p+'%'}</td>`}).join('')}
+   <td>${fmt(s.coins)}</td><td>${s.seen?new Date(s.seen).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'-'}</td>
+   <td><button data-w="${s.id}">오답</button> <button data-r="${s.id}">비번 초기화</button></td></tr>`}).join('')||'<tr><td colspan="9">아직 가입한 학생이 없어요. 학생에게 아이디와 비밀번호를 만들어 가입하도록 안내해 주세요.</td></tr>'}
+  </tbody></table></div><p class="sub">60% 미만인 단원은 빨간색으로 표시돼요.</p></div><div id="wr"></div>`;
+  $('#out').onclick=()=>logout();$('#rf').onclick=viewTeacher;
+  $('tbody').onclick=async e=>{const b=e.target.closest('button');if(!b)return;
+    if(b.dataset.w){const w=(await api('/teacher/wrong?uid='+b.dataset.w)).wrong;
+      $('#wr').innerHTML=`<div class="card" style="margin-top:16px"><h2>최근 오답 (최대 20개)</h2>${w.map(x=>`<p>[${esc(d.units[x.unit]||x.unit)}] ${math(x.question)}<br>고른 답 ${math(x.picked)} → 정답 ${math(x.answer)}</p>`).join('')||'<p>오답 기록이 없어요.</p>'}</div>`;
+      $('#wr').scrollIntoView({behavior:'smooth'})}
+    if(b.dataset.r){const p=prompt('새 비밀번호 (4자 이상)');if(p){try{await api('/teacher/reset-password',{id:+b.dataset.r,password:p});alert('바꿨어요.')}catch(x){alert(x.message)}}}};
+}
+
+async function boot(){
+  if(!tok)return viewLogin(false);
+  try{const d=await api('/me');me=d.user;cfg=d;
+    if(me.role==='teacher')return viewTeacher();
+    setState(d.state);viewGame()}catch(x){if(tok)$('#app').innerHTML=`<div class="card"><p>${esc(x.message)}</p><button onclick="boot()">다시 시도</button></div>`}
+}
+boot();
+</script></body></html>
