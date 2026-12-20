@@ -50,6 +50,17 @@ th,td{padding:8px 6px;border-bottom:1.5px dashed var(--grid);text-align:left}
 .low{color:var(--red)}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 #left{max-height:72vh;overflow:auto;padding-right:4px}.done{opacity:.55}.lock{color:var(--red);font-size:.9rem}
+
+.game{display:grid;grid-template-columns:minmax(0,2fr) minmax(250px,1fr);gap:16px;align-items:start}
+@media(max-width:860px){.game{grid-template-columns:1fr}}
+.stage{position:relative}
+#cv{width:100%;height:auto;display:block;border:2px solid var(--ink);border-radius:8px;box-shadow:3px 3px 0 var(--ink);touch-action:none;user-select:none;-webkit-user-select:none;background:#cfe8f7}
+.hint{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(255,254,248,.94);border:2px solid var(--ink);border-radius:6px;padding:6px 10px;font-size:.95rem;pointer-events:none}
+.hint:empty{display:none}
+.modal{position:fixed;inset:0;background:rgba(20,30,70,.6);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10;overflow:auto}
+.modal[hidden]{display:none}
+.mbox{max-width:600px;width:100%}
+.mbox .choices button{min-height:68px}
 </style>
 </head>
 <body><div id="app"></div>
@@ -67,8 +78,6 @@ async function api(path,body){
 }
 const now=()=>Date.now()+off;
 function setState(s){st=s;off=s.now-Date.now()}
-function coinsNow(){const t=now(),sec=Math.max(0,(t-st.t)/1000),b=Math.max(0,Math.min(t,st.boostUntil)-st.t)/1000;return st.coins+st.rate*(sec+b*(st.bmul-1))}
-const cost=(i,n)=>{let c=0,o=st.gens[i];for(let k=0;k<n;k++)c+=Math.floor(cfg.gens[i].base*Math.pow(1.15,o+k));return c};
 function logout(){localStorage.removeItem('tok');tok=null;me=null;boot()}
 
 // ---------- 로그인 ----------
@@ -90,101 +99,165 @@ function viewLogin(reg){
       tok=d.token;localStorage.setItem('tok',tok);boot()}catch(x){$('#e').textContent=x.message}}
 }
 
-// ---------- 학생 화면 ----------
+// ---------- 학생 화면: 피라미드 건설 ----------
+const MUD={x:105,y:420,r:80},WS={x:430,y:350,r:78},PYR={x:795,y:440,r:135},FLOOR=[262,515],MUD_PER=3;
+let G=null,raf=0,C=null;
 const unitOpts=()=>({mix:'섞어서',...cfg.units});
-const okc=u=>u==='all'?Object.values(st.ok).reduce((a,b)=>a+b,0):(st.ok[u]||0);
-function why(u){
-  if(st.ups.includes(u.id))return'완료';
-  if(u.after&&!st.ups.includes(u.after))return'앞 단계 연구가 필요해요';
-  const r=u.req||{};
-  if(r.own&&st.gens[r.own[0]]<r.own[1])return`${cfg.gens[r.own[0]].name} ${r.own[1]}개 필요 (지금 ${st.gens[r.own[0]]}개)`;
-  if(r.ok&&okc(r.ok[0])<r.ok[1])return`${r.ok[0]==='all'?'모든 단원':cfg.units[r.ok[0]]} 정답 ${r.ok[1]}개 필요 (지금 ${okc(r.ok[0])}개)`;
-  return'';
-}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const inZ=z=>Math.hypot(G.px-z.x,G.py-z.y)<z.r;
+
 function viewGame(){
-  $('#app').innerHTML=`<div class="top"><div><div class="big" id="coins">0</div><span class="boost" id="boost" hidden></span>
-   <p class="sub">초당 <b id="rate"></b> 코인 · 연속 정답 <b id="streak"></b> · 메달 <b id="medals"></b>개</p></div>
+  $('#app').innerHTML=`<div class="top"><div><div class="big" id="coins">0</div><p class="sub" id="hud"></p></div>
    <div>${esc(me.name)} <button id="out">나가기</button></div></div>
-   <div class="cols"><section class="card"><div class="chips" id="tabs"></div><div id="left"></div></section>
-   <section class="card"><h2>수학 문제</h2><div class="chips" id="units"></div><div class="chips" id="lv"></div><div id="pb"></div></section></div>`;
+   <div class="game"><div class="stage"><canvas id="cv" width="960" height="540"></canvas><div class="hint" id="hint"></div></div>
+   <section class="card" id="shop"></section></div><div class="modal" id="modal" hidden></div>`;
   $('#out').onclick=()=>logout();
-  $('#units').innerHTML=Object.entries(unitOpts()).map(([k,v])=>`<button class="chip ${k===unit?'on':''}" data-u="${k}">${esc(v)}</button>`).join('');
-  $('#lv').innerHTML=['하','중','상'].map((v,i)=>`<button class="chip ${i+1===level?'on':''}" data-l="${i+1}">난이도 ${v}</button>`).join('')+'<span class="sub" style="align-self:center">난이도가 높을수록 보상이 커요</span>';
-  $('#units').onclick=e=>{const k=e.target.dataset.u;if(k){unit=k;prob=null;result=null;viewGame()}};
-  $('#lv').onclick=e=>{const k=e.target.dataset.l;if(k){level=+k;prob=null;result=null;viewGame()}};
-  $('#tabs').onclick=e=>{const k=e.target.dataset.t;if(k){tab=k;drawLeft()}};
-  $('#left').onclick=async e=>{
-    const b=e.target.closest('button');if(!b||busy)return;busy=true;
-    try{
-      if(b.dataset.g!==undefined)setState(await api('/buy',{gen:+b.dataset.g,n:+b.dataset.n}));
-      else if(b.dataset.up)setState(await api('/upgrade',{id:b.dataset.up}));
-      else if(b.dataset.pre){
-        if(!confirm(`메달 ${st.gain}개를 받고 처음부터 다시 시작할까요?\n코인·일꾼·연구는 사라지고, 메달과 정답 기록은 남아요.`)){busy=false;return}
-        setState(await api('/prestige',{}));
-      }
-      drawLeft();
-    }catch(x){alert(x.message)}
-    busy=false};
-  drawLeft();drawProb();
+  G={px:150,py:400,tx:150,ty:400,mud:0,blocks:0,hop:0,out:0,prog:0,dAcc:0,xAcc:0,sAcc:0,stacking:false,paused:false,moving:false,fx:[],walk:0,keys:{},last:performance.now(),pulse:0};
+  $('#hint').textContent='① 진흙 웅덩이에서 진흙 파기 → ② 작업장에 진흙을 넣어 블럭 만들기 → ③ 블럭을 들고 피라미드로! 화면을 터치하면 그곳으로 걸어가요.';
+  const cv=$('#cv'),pt=e=>{const r=cv.getBoundingClientRect();G.tx=clamp((e.clientX-r.left)*cv.width/r.width,20,940);G.ty=clamp((e.clientY-r.top)*cv.height/r.height,FLOOR[0],FLOOR[1])};
+  cv.onpointerdown=e=>{if(G.paused)return;cv.setPointerCapture(e.pointerId);pt(e)};
+  cv.onpointermove=e=>{if(e.buttons&&!G.paused)pt(e)};
+  onkeydown=e=>{if(G)G.keys[e.key.toLowerCase()]=true};onkeyup=e=>{if(G)G.keys[e.key.toLowerCase()]=false};
+  $('#shop').onclick=e=>{const b=e.target.closest('button');if(!b)return;
+    if(b.dataset.buy)buy(b.dataset.buy);else if(b.dataset.lv){level=+b.dataset.lv;drawShop()}};
+  hud();drawShop();cancelAnimationFrame(raf);raf=requestAnimationFrame(loop);
 }
-function genNote(i){const n=st.gens[i],nx=[10,25,50,100,200].find(m=>m>n);
-  return `1개당 기본 초당 ${cfg.gens[i].rate}${nx?` · ${nx}개가 되면 생산 ×2`:' · 보너스 모두 달성!'}`}
-function drawLeft(){
-  $('#tabs').innerHTML=[['gens','일꾼 고용'],['ups','연구'],['medal','메달']].map(([k,v])=>`<button class="chip ${k===tab?'on':''}" data-t="${k}">${v}</button>`).join('');
-  const L=$('#left');
-  if(tab==='gens'){
-    L.innerHTML=cfg.gens.map((g,i)=>(i===0||st.gens[i-1]>0||st.gens[i]>0)?`<div class="gen"><b>${esc(g.name)} <span style="font-weight:400">× ${st.gens[i]}</span></b>
-      <div class="btns"><button data-g="${i}" data-n="1"></button><button data-g="${i}" data-n="10"></button></div><small>${genNote(i)}</small></div>`:'').join('');
-  }else if(tab==='ups'){
-    const list=cfg.ups.filter(u=>(u.gen===undefined||st.gens[u.gen]>0)&&(!u.after||st.ups.includes(u.after)||st.ups.includes(u.id)));
-    const open=list.filter(u=>!st.ups.includes(u.id)).map(u=>({u,w:why(u)})).sort((a,b)=>(!!a.w-!!b.w)||a.u.cost-b.u.cost);
-    L.innerHTML=`<p class="sub">연구는 코인과 함께 일꾼·정답 수 조건이 필요해요. 문제를 많이 풀수록 열려요. (완료 ${st.ups.length}/${cfg.ups.length})</p>`+
-      (open.map(({u,w})=>`<div class="gen"><b>${esc(u.name)}</b><div class="btns">${w?'':`<button data-up="${u.id}" data-cost="${u.cost}">${fmt(u.cost)}</button>`}</div>
-        <small>${esc(u.desc)}${w?` · <span class="lock">${esc(w)}</span> · ${fmt(u.cost)} 코인`:''}</small></div>`).join('')||'<p>지금 열려 있는 연구를 모두 샀어요!</p>');
-  }else{
-    const g=st.gain;
-    L.innerHTML=`<h2>수학 올림피아드 메달</h2><p>메달 <b>${st.medals}</b>개 → 모든 생산 +${st.medals*10}%</p>
-      <p>이번 도전에서 번 코인: <b>${fmt(st.life)}</b><br>지금 받을 수 있는 메달: <b>${g}</b>개</p>
-      <p class="sub">처음부터 다시 시작하면 메달을 받아요. 코인·일꾼·연구는 사라지지만, 메달과 정답 기록은 남아서 다음 도전이 훨씬 빨라져요. (메달 1개는 이번 도전에서 천만 코인을 벌면 받아요.)</p>
-      <button data-pre="1" ${g<1?'disabled':''}>메달 받고 다시 시작</button>`;
+function hud(){if(!$('#coins'))return;$('#coins').textContent=fmt(st.coins)+' 코인';
+  $('#hud').textContent=`피라미드 ${st.stage+1}단계 · 블럭 ${st.placed}/${st.need} · 연속 정답 ${st.streak}`}
+function drawShop(){
+  const rows=Object.entries(cfg.upg).map(([id,u])=>{const l=st.up[id],c=st.costs[id];
+    return `<div class="gen"><b>${esc(u.name)} <span style="font-weight:400">Lv.${l}</span></b><div class="btns">${c==null?'<b>최고!</b>':`<button data-buy="${id}" ${st.coins<c?'disabled':''}>${fmt(c)}</button>`}</div>
+    <small>${esc(u.desc)}<br>${'●'.repeat(l)+'○'.repeat(cfg.maxL-l)}</small></div>`}).join('');
+  $('#shop').innerHTML=`<h2>업그레이드</h2><p class="sub">코인이 있어도 <b>문제를 맞혀야</b> 업그레이드가 완성돼요.</p>${rows}
+   <h2 style="margin-top:14px">문제 설정</h2><label for="usel">단원</label>
+   <select id="usel">${Object.entries(unitOpts()).map(([k,v])=>`<option value="${k}" ${k===unit?'selected':''}>${esc(v)}</option>`).join('')}</select>
+   <div class="chips" style="margin-top:8px">${['하','중','상'].map((v,i)=>`<button class="chip ${i+1===level?'on':''}" data-lv="${i+1}">보너스 문제 ${v}</button>`).join('')}</div>`;
+  $('#usel').onchange=e=>{unit=e.target.value};
+}
+function banner(t){const h=$('#hint');if(!h)return;h.textContent=t;clearTimeout(G.bt);G.bt=setTimeout(()=>{const h2=$('#hint');if(h2)h2.textContent=''},4000)}
+const fxT=(x,y,t,c)=>G.fx.push({x,y,t,c,life:1.3});
+
+function loop(ts){
+  const cv=$('#cv');if(!cv||!G)return;C=cv.getContext('2d');
+  const dt=Math.min(0.05,(ts-G.last)/1000||0);G.last=ts;
+  if(!G.paused)update(dt);
+  draw();raf=requestAnimationFrame(loop);
+}
+function update(dt){
+  const P=st.P,k=G.keys,kx=(k.arrowright||k.d?1:0)-(k.arrowleft||k.a?1:0),ky=(k.arrowdown||k.s?1:0)-(k.arrowup||k.w?1:0);
+  if(kx||ky){G.tx=clamp(G.px+kx*60,20,940);G.ty=clamp(G.py+ky*60,FLOOR[0],FLOOR[1])}
+  const dx=G.tx-G.px,dy=G.ty-G.py,dist=Math.hypot(dx,dy);G.moving=dist>3;
+  if(G.moving){const v=Math.min(dist,P.speed*dt);G.px+=dx/dist*v;G.py+=dy/dist*v;G.walk+=dt}
+  // 진흙 웅덩이: 서 있으면 진흙을 팜
+  if(inZ(MUD)&&G.mud<P.mudCap){G.dAcc+=dt;if(G.dAcc>=P.digT){G.dAcc=0;G.mud++}}else G.dAcc=0;
+  // 작업장: 진흙을 넣고, 완성된 블럭을 받음
+  if(inZ(WS)){
+    if(G.mud>0&&G.hop<30){G.xAcc+=dt;if(G.xAcc>=0.12){G.xAcc=0;G.mud--;G.hop++}}
+    else if(G.out>0&&G.blocks<P.cartCap){G.xAcc+=dt;if(G.xAcc>=0.2){G.xAcc=0;G.out--;G.blocks++}}
   }
-  paint();
+  if(G.hop>=MUD_PER&&G.out<20){G.prog+=dt;if(G.prog>=P.blockT){G.prog=0;G.hop-=MUD_PER;G.out++}}else if(G.hop<MUD_PER)G.prog=0;
+  // 피라미드: 블럭을 하나씩 쌓음
+  if(inZ(PYR)&&G.blocks>0&&!G.stacking){G.sAcc+=dt;if(G.sAcc>=0.35){G.sAcc=0;stackOne()}}else if(!inZ(PYR))G.sAcc=0;
+  G.pulse=Math.max(0,G.pulse-dt);
+  G.fx.forEach(f=>{f.y-=34*dt;f.life-=dt});G.fx=G.fx.filter(f=>f.life>0);
 }
-function drawProb(){
-  const box=$('#pb');
-  if(!prob){box.innerHTML=`<button id="go" style="width:100%;font-size:1.2rem;padding:14px">${result?'다음 문제':'문제 받기'}</button>${result?msgHtml():''}<p class="err" id="e"></p>`;
-    $('#go').onclick=async()=>{try{prob=await api('/problem',{unit,level});result=null;drawProb()}catch(x){$('#e').textContent=x.message}};return}
-  box.innerHTML=`<p class="sub">${esc(cfg.units[prob.unit])}</p>${prob.cycled?'<p class="sub">이 단원의 문제를 한 바퀴 다 풀었어요! 문제를 다시 섞어서 내요.</p>':''}<div class="q">${math(prob.q)}</div><div class="choices">${prob.choices.map(c=>`<button data-c="${esc(c)}">${math(c)}</button>`).join('')}</div><div id="m"></div>`;
-  $('.choices').onclick=async e=>{const b=e.target.closest('button');if(!b||busy)return;busy=true;
-    const btns=[...document.querySelectorAll('.choices button')];btns.forEach(x=>x.disabled=true);
-    try{const d=await api('/answer',{token:prob.token,choice:b.dataset.c});setState(d.state);
-      btns.forEach(x=>{if(x.dataset.c===d.answer)x.classList.add('ok');else if(x===b)x.classList.add('no')});
-      result=d;$('#m').innerHTML=msgHtml()+'<p><button id="nx">다음 문제</button></p>';
-      $('#nx').onclick=()=>{prob=null;drawProb();$('#go').click()};drawLeft()}
-    catch(x){$('#m').innerHTML=`<p class="err">${esc(x.message)}</p>`;prob=null;setTimeout(drawProb,1500)}busy=false};
+async function stackOne(){
+  G.stacking=true;G.blocks--;
+  try{
+    const d=await api('/stack',{unit,level});setState(d.state);hud();drawShop();
+    if(d.ok){G.pulse=0.25;fxT(PYR.x,PYR.y-150,'+'+d.gain+' 코인','#2e8b6a');
+      if(d.done)banner(`🎉 피라미드 완성! 보너스 +${fmt(d.bonus)} 코인 · 더 큰 피라미드가 시작돼요`)}
+    else{G.blocks++;banner('너무 빨라요! 조금 천천히 쌓아 주세요.')}
+    if(d.q)await openQ(d.q);
+  }catch(x){G.blocks++;banner(x.message)}
+  G.stacking=false;
 }
-const msgHtml=()=>result?result.correct?`<div class="msg good"><b>정답!</b> +${fmt(result.reward)} 코인 · 생산량 ${result.state.bmul}배 부스트</div>`:`<div class="msg bad"><b>아쉬워요.</b> 정답은 ${math(result.answer)} 이에요. 다음 문제로 다시 도전해 봐요.</div>`:'';
-function paint(){
-  if(!st||!$('#coins'))return;const c=coinsNow(),boosted=now()<st.boostUntil;
-  $('#coins').textContent=fmt(c);$('#rate').textContent=fmt(st.rate*(boosted?st.bmul:1));$('#streak').textContent=st.streak;$('#medals').textContent=st.medals;
-  $('#boost').hidden=!boosted;$('#boost').textContent=`x${st.bmul} 부스트 ${Math.max(0,Math.ceil((st.boostUntil-now())/1000))}초`;
-  document.querySelectorAll('#left button').forEach(b=>{
-    if(b.dataset.g!==undefined){const i=+b.dataset.g,n=+b.dataset.n,k=cost(i,n);b.textContent=`${n}개 · ${fmt(k)}`;b.disabled=c<k}
-    else if(b.dataset.up)b.disabled=c<+b.dataset.cost});
+async function buy(id){if(G.paused||G.stacking)return;try{await openQ(await api('/problem',{upg:id,unit}))}catch(x){alert(x.message)}}
+
+function openQ(pr){
+  return new Promise(resolve=>{
+    G.paused=true;const m=$('#modal');m.hidden=false;let lock=false;
+    const close=()=>{m.hidden=true;G.paused=false;resolve()};
+    const show=p=>{
+      lock=false;const shop=p.kind==='shop';
+      m.innerHTML=`<div class="card mbox"><h2>${shop?'🔧 '+esc(cfg.upg[p.upg].name)+' 업그레이드':'⭐ 보너스 문제'}</h2>
+        <p class="sub">${shop?'문제를 맞히면 업그레이드가 완성돼요.':'맞히면 코인을 더 받아요!'} (${esc(cfg.units[p.unit])})</p>
+        <div class="q">${math(p.q)}</div><div class="choices">${p.choices.map(c=>`<button data-c="${esc(c)}">${math(c)}</button>`).join('')}</div><div id="mr"></div></div>`;
+      m.querySelector('.choices').onclick=async e=>{
+        const b=e.target.closest('button');if(!b||lock)return;lock=true;
+        const btns=[...m.querySelectorAll('.choices button')];btns.forEach(x=>x.disabled=true);
+        try{
+          const d=await api('/answer',{token:p.token,choice:b.dataset.c});setState(d.state);hud();drawShop();
+          btns.forEach(x=>{if(x.dataset.c===d.answer)x.classList.add('ok');else if(x===b)x.classList.add('no')});
+          let html,again=false;
+          if(d.correct)html=shop?'<div class="msg good"><b>정답!</b> 업그레이드가 완성됐어요 🎉</div>':`<div class="msg good"><b>정답!</b> 보너스 +${fmt(d.reward)} 코인</div>`;
+          else{html=`<div class="msg bad"><b>아쉬워요.</b> 정답은 ${math(d.answer)} 이에요.</div>`;again=shop&&st.costs[p.upg]!=null&&st.coins>=st.costs[p.upg]}
+          $('#mr').innerHTML=html+`<p>${again?'<button id="ag">다시 도전</button> ':''}<button id="ok">${d.correct?'계속하기':'닫기'}</button></p>`;
+          $('#ok').onclick=close;
+          if(again)$('#ag').onclick=async()=>{try{show(await api('/problem',{upg:p.upg,unit}))}catch(x){close()}};
+        }catch(x){$('#mr').innerHTML=`<p class="err">${esc(x.message)}</p><button id="ok">닫기</button>`;$('#ok').onclick=close}
+      };
+    };
+    show(pr);
+  });
 }
-setInterval(paint,200);
-setInterval(async()=>{if(st&&me&&me.role==='student'&&!busy&&document.hidden===false){try{setState(await api('/sync',{}))}catch{}}},20000);
+
+// ----- 그리기 -----
+function rr(x,y,w,h,r,fill,stroke){C.beginPath();C.roundRect?C.roundRect(x,y,w,h,r):C.rect(x,y,w,h);if(fill){C.fillStyle=fill;C.fill()}if(stroke){C.strokeStyle=stroke;C.lineWidth=2;C.stroke()}}
+function txt(t,x,y,size,col,al){C.font=`${size||20}px Jua,'Gowun Dodum',sans-serif`;C.fillStyle=col||'#1e2a5a';C.textAlign=al||'center';C.fillText(t,x,y)}
+function draw(){
+  const W=960,H=540,P=st.P,ink='#1e2a5a';
+  const g=C.createLinearGradient(0,0,0,262);g.addColorStop(0,'#bfe3f5');g.addColorStop(1,'#eaf6fb');C.fillStyle=g;C.fillRect(0,0,W,262);
+  C.fillStyle='#f6c744';C.beginPath();C.arc(870,64,34,0,7);C.fill();
+  C.fillStyle='#ead9a8';C.fillRect(0,250,W,H-250);
+  C.fillStyle='#dcc78e';for(let i=0;i<16;i++)C.fillRect((i*97)%W,270+((i*53)%240),28,3);
+  // 진흙 웅덩이
+  C.fillStyle='#6b4a2f';C.beginPath();C.ellipse(MUD.x,MUD.y,90,50,0,0,7);C.fill();
+  C.fillStyle='#835c3b';C.beginPath();C.ellipse(MUD.x-10,MUD.y-6,60,28,0,0,7);C.fill();
+  txt('진흙 웅덩이',MUD.x,MUD.y+78,20);
+  if(inZ(MUD)&&G.mud<P.mudCap){rr(MUD.x-45,MUD.y-80,90,10,5,'#fffef8',ink);rr(MUD.x-45,MUD.y-80,90*G.dAcc/P.digT,10,5,'#835c3b')}
+  // 블럭 작업장
+  rr(WS.x-62,WS.y-34,124,74,8,'#b98e55',ink);
+  C.fillStyle='#8c6a3a';C.beginPath();C.moveTo(WS.x-72,WS.y-34);C.lineTo(WS.x,WS.y-72);C.lineTo(WS.x+72,WS.y-34);C.closePath();C.fill();C.strokeStyle=ink;C.lineWidth=2;C.stroke();
+  txt('진흙 '+G.hop,WS.x-30,WS.y+8,18,'#fffef8');txt('블럭 '+G.out,WS.x+30,WS.y+8,18,'#fffef8');
+  if(G.hop>=MUD_PER&&G.out<20){rr(WS.x-45,WS.y+48,90,10,5,'#fffef8',ink);rr(WS.x-45,WS.y+48,90*G.prog/P.blockT,10,5,'#f2b632')}
+  txt('블럭 작업장',WS.x,WS.y+82,20);
+  // 피라미드
+  const n=6+2*st.stage,bw=Math.min(34,330/n),bh=bw*0.62,yb=482;let k=0;
+  for(let r=0;r<n;r++){const cnt=n-r,rx=PYR.x-cnt*bw/2,ry=yb-(r+1)*bh;
+    for(let c=0;c<cnt;c++){
+      if(k<st.placed){C.fillStyle=(r+c)%2?'#d9b36c':'#e6c485';C.fillRect(rx+c*bw,ry,bw-1,bh-1);if(G.pulse>0&&k===st.placed-1){C.fillStyle='rgba(255,255,255,.7)';C.fillRect(rx+c*bw,ry,bw-1,bh-1)}}
+      else{C.strokeStyle='rgba(30,42,90,.2)';C.lineWidth=1;C.strokeRect(rx+c*bw+.5,ry+.5,bw-2,bh-2)}
+      k++}}
+  txt(`피라미드 ${st.stage+1}단계`,PYR.x,yb+34,20);
+  // 모래 위 표시
+  if(G.moving){C.strokeStyle='rgba(30,42,90,.5)';C.lineWidth=2;C.beginPath();C.arc(G.tx,G.ty,10,0,7);C.stroke()}
+  [MUD,WS,PYR].forEach(z=>{if(inZ(z)){C.strokeStyle='rgba(46,139,106,.6)';C.setLineDash([8,6]);C.lineWidth=3;C.beginPath();C.ellipse(z.x,z.y,z.r,z.r*.55,0,0,7);C.stroke();C.setLineDash([])}});
+  // 학생 캐릭터
+  const bob=G.moving?Math.sin(G.walk*14)*3:0;
+  C.fillStyle='rgba(0,0,0,.18)';C.beginPath();C.ellipse(G.px,G.py+26,18,6,0,0,7);C.fill();
+  rr(G.px-14,G.py-22+bob,28,40,8,ink);
+  C.fillStyle='#f2c9a0';C.beginPath();C.arc(G.px,G.py-34+bob,14,0,7);C.fill();
+  C.fillStyle='#f2b632';C.fillRect(G.px-16,G.py-50+bob,32,9);C.fillRect(G.px-9,G.py-58+bob,18,9);
+  let hy=G.py-66+bob;
+  if(G.blocks>0){for(let i=0;i<G.blocks;i++)rr(G.px-14,hy-(i+1)*13,28,12,3,'#d9b36c',ink);hy-=G.blocks*13}
+  if(G.mud>0){rr(G.px-16,hy-18,32,17,8,'#6b4a2f');txt(String(G.mud),G.px,hy-5,14,'#fffef8')}
+  // 상태판
+  rr(10,10,250,34,8,'rgba(255,254,248,.92)',ink);
+  txt(`진흙 ${G.mud}/${P.mudCap}  ·  블럭 ${G.blocks}/${P.cartCap}`,135,33,18);
+  G.fx.forEach(f=>{C.globalAlpha=Math.min(1,f.life);txt(f.t,f.x,f.y,24,f.c);C.globalAlpha=1});
+}
 
 // ---------- 교사 화면 ----------
 async function viewTeacher(){
   const d=await api('/teacher'),U=Object.entries(d.units);
   const pct=u=>u?Math.round(u.ok/u.n*100):null;
   $('#app').innerHTML=`<div class="top"><h1 class="big" style="margin:0">교사 화면</h1><div>${esc(me.name)} <button id="rf">새로고침</button> <button id="out">나가기</button></div></div>
-  <div class="card"><div class="tw"><table><thead><tr><th>이름</th><th>푼 문제</th><th>정답률</th>${U.map(([,l])=>`<th>${esc(l)}</th>`).join('')}<th>코인</th><th>마지막 접속</th><th></th></tr></thead><tbody>
+  <div class="card"><div class="tw"><table><thead><tr><th>이름</th><th>푼 문제</th><th>정답률</th>${U.map(([,l])=>`<th>${esc(l)}</th>`).join('')}<th>피라미드</th><th>마지막 접속</th><th></th></tr></thead><tbody>
   ${d.students.map(s=>{const n=Object.values(s.units).reduce((a,u)=>a+u.n,0),ok=Object.values(s.units).reduce((a,u)=>a+u.ok,0);
    return `<tr><td>${esc(s.name)}<br><small>${esc(s.username)}</small></td><td>${n}</td><td>${n?Math.round(ok/n*100)+'%':'-'}</td>
    ${U.map(([k])=>{const p=pct(s.units[k]);return `<td class="${p!==null&&p<60?'low':''}">${p===null?'-':p+'%'}</td>`}).join('')}
-   <td>${fmt(s.coins)}</td><td>${s.seen?new Date(s.seen).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'-'}</td>
+   <td>${s.stage+1}단계 · 블럭 ${s.total}</td><td>${s.seen?new Date(s.seen).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'-'}</td>
    <td><button data-w="${s.id}">오답</button> <button data-r="${s.id}">비번 초기화</button></td></tr>`}).join('')||'<tr><td colspan="9">아직 가입한 학생이 없어요. 학생에게 아이디와 비밀번호를 만들어 가입하도록 안내해 주세요.</td></tr>'}
   </tbody></table></div><p class="sub">60% 미만인 단원은 빨간색으로 표시돼요.</p></div><div class="card" style="margin-top:16px"><h2>학생 계정 만들기</h2>
   <p class="sub">한 줄에 한 명씩 입력해요. <b>이름</b>만 쓰면 아이디·비밀번호가 자동으로 만들어지고, 직접 정하려면 <b>이름,아이디,비밀번호</b>로 써요. (한 번에 60명까지)</p>
